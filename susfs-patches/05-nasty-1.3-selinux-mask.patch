@@ -1,0 +1,129 @@
+diff --git a/fs/susfs.c b/fs/susfs.c
+index 9744bc8b0..a037160b9 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -1,5 +1,6 @@
+ #include <linux/version.h>
+ #include <linux/cred.h>
++#include <linux/string.h>
+ #include <linux/fs.h>
+ #include <linux/slab.h>
+ #include <linux/seq_file.h>
+@@ -1164,6 +1165,41 @@ void susfs_set_avc_log_spoofing(void __user **user_info) {
+ 	SUSFS_LOGI("CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING -> ret: %d\n", info.err);
+ }
+ 
++/*
++ * Nasty 1.3: kernel-level SELinux probe masking (DirtySepolicy defeat).
++ *
++ * App-Zygote "context validity oracle" probes (LSPosed DirtySepolicy, Duck
++ * Detector, etc.) confirm a root/framework SELinux type exists by writing a
++ * candidate context to the selinuxfs validation interfaces and classifying the
++ * errno (EINVAL = type absent, other = type present). This returns true when a
++ * context string carries a known root/framework type substring, so the callers
++ * in selinuxfs.c / hooks.c can answer EINVAL and make the type read as absent.
++ *
++ * The equivalent userspace module (DirtySepolicy_Bypass) only works on Magisk's
++ * native Zygisk; a custom-linker standalone Zygisk (ReZygisk/BreZygisk) breaks
++ * its PLT hooks, so on KernelSU this has to live in the kernel.
++ *
++ * The substrings never appear in legitimate Android contexts, and the callers
++ * only touch the *validation* interfaces (not real file labeling, policy load,
++ * or legitimate domain transitions), so this does not disturb normal operation.
++ */
++bool susfs_is_hidden_selinux_ctx(const char *buf, size_t len) {
++	static const char * const pats[] = {
++		"magisk", "kitsune", "apatch", "kernelsu", "ksu",
++		"lsposed", "xposed", "riru", "adbroot",
++		"supersu", "supolicy", "zygisk", ":su:", NULL,
++	};
++	int i;
++
++	if (!buf || !len)
++		return false;
++	for (i = 0; pats[i]; i++) {
++		if (strnstr(buf, pats[i], len))
++			return true;
++	}
++	return false;
++}
++
+ /* get susfs enabled features */
+ static int copy_config_to_buf(const char *config_string, char *buf_ptr, size_t *copied_size, size_t bufsize) {
+ 	size_t tmp_size = strlen(config_string);
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index c6be5f5cd..5dc4a9d5c 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -6324,6 +6324,19 @@ static int selinux_setprocattr(const char *name, void *value, size_t size)
+ 	if (error)
+ 		return error;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	/* Nasty 1.3: the context-validity oracle also probes via /proc/self/attr/
++	 * current. Answer EINVAL for hidden *file* types (object_r), so xposed_data/
++	 * xposed_file/etc. read as absent. Restricted to object_r so legitimate
++	 * process-domain transitions (u:r:...) are never affected. */
++	{
++		extern bool susfs_is_hidden_selinux_ctx(const char *buf, size_t len);
++		if (size && susfs_is_hidden_selinux_ctx((const char *)value, size) &&
++		    strnstr((const char *)value, "object_r", size))
++			return -EINVAL;
++	}
++#endif
++
+ 	/* Obtain a SID for the context, if one was specified. */
+ 	if (size && str[0] && str[0] != '\n') {
+ 		if (str[size-1] == '\n') {
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 776e764ad..97a280486 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -30,6 +30,7 @@
+ #include <linux/percpu.h>
+ #include <linux/audit.h>
+ #include <linux/uaccess.h>
++#include <linux/cred.h>
+ #include <linux/kobject.h>
+ #include <linux/ctype.h>
+ 
+@@ -616,6 +617,16 @@ static ssize_t sel_write_context(struct file *file, char *buf, size_t size)
+ 	u32 sid, len;
+ 	ssize_t length;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	/* Nasty 1.3: make hidden root/framework types read as INVALID through this
++	 * validation interface, defeating App-Zygote context-oracle probes. */
++	{
++		extern bool susfs_is_hidden_selinux_ctx(const char *buf, size_t len);
++		if (susfs_is_hidden_selinux_ctx(buf, size))
++			return -EINVAL;
++	}
++#endif
++
+ 	length = avc_has_perm(&selinux_state,
+ 			      current_sid(), SECINITSID_SECURITY,
+ 			      SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL);
+@@ -838,6 +849,22 @@ static ssize_t sel_write_access(struct file *file, char *buf, size_t size)
+ 	struct av_decision avd;
+ 	ssize_t length;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	/* Nasty 1.3.2: mask the access-query interface ONLY for third-party apps
++	 * (uid >= 10000). The context-oracle probe runs from an app (uid 10xxx), so
++	 * it is masked; but Vector's own libselinux access checks come from its
++	 * root/system daemon (uid < 10000) and must pass through, or Vector fails to
++	 * initialise (1.3.1 masked unconditionally and broke it). Unlike uname this
++	 * uid split is not detectable: a detection app has no root view of the
++	 * access query to compare against. */
++	{
++		extern bool susfs_is_hidden_selinux_ctx(const char *buf, size_t len);
++		if (__kuid_val(current_uid()) >= 10000 &&
++		    susfs_is_hidden_selinux_ctx(buf, size))
++			return -EINVAL;
++	}
++#endif
++
+ 	length = avc_has_perm(&selinux_state,
+ 			      current_sid(), SECINITSID_SECURITY,
+ 			      SECCLASS_SECURITY, SECURITY__COMPUTE_AV, NULL);

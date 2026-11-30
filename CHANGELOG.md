@@ -8,16 +8,49 @@ never different. So an older build is only ever a reduced-capability downgrade, 
 
 ---
 
-## [Unreleased] — Planned: 1.3
+## [Unreleased] — Planned
 
-- **SukiSU-Ultra driver swap** (tentative): a parallel, reflashable kernel that replaces the
-  KernelSU-Next driver with SukiSU-Ultra. Not a manager toggle — different driver / UAPI. Open
-  risk: SukiSU targets susfs 2.4.0 (no 4.19 drop-in) and KPM 5.10+, so it likely costs the
-  susfs 2.2.0 hiding base that 1.1/1.2 rely on. Re-evaluated after 1.2 is stable.
+- **1.4 — surgical stock-context rule masking** (riskier): clear the 3 remaining DirtySepolicy
+  stock-context edges (`system_server execmem`, `zygote→adb_data_file`, `kernel→adb_data_file`)
+  in the access query. No hidden type name to match, so it would mask specific permission bits —
+  touching stock answers; low-confidence signals. Experimental; promote only if it clears the
+  card without breaking Vector.
+- **1.5 — SukiSU-Ultra driver swap** (tentative): parallel reflashable kernel replacing the
+  KSU-Next driver. Different driver/UAPI; SukiSU's susfs 2.4.0 has no 4.19 drop-in, so it likely
+  costs the susfs 2.2.0 hiding base. Re-evaluate after 1.4.
 
 ---
 
-## [1.2] — 2026-11-27  *(current shipped release)*
+## [1.3] — 2026-11-30  *(current shipped release)*
+
+**Theme: kernel-level SELinux probe masking — hide framework SELinux types from the
+DirtySepolicy / context-validity oracle.** Binaries in `prebuilt/` (boot confirmed on-device,
+clang-14; Vector/Xposed verified still working). 1.1/1.2 archived under `prebuilt/archive/`.
+
+The userspace tool for this (DirtySepolicy_Bypass) needs Magisk's native Zygisk; a custom-linker
+standalone Zygisk (ReZygisk/BreZygisk) breaks its PLT hooks, so on KernelSU this has to live in
+the kernel. LSPosed's own DirtySepolicy project states the probe is only defeatable by kernel mod.
+
+- **Hidden-type matcher** (`fs/susfs.c` → `susfs_is_hidden_selinux_ctx`): `xposed`, `lsposed`,
+  `magisk`, `ksu`/`kernelsu`, `riru`, `apatch`, `zygisk`, `adbroot`, `:su:`.
+- **`sel_write_context`** (`/sys/fs/selinux/context`) → `EINVAL` for hidden contexts, so
+  `xposed_data`/`xposed_file` read **INVALID** like `ksu_file`. Always on (validation interface
+  only — safe).
+- **`selinux_setprocattr`** (`/proc/self/attr/current` fallback) → same, restricted to `object_r`
+  so legitimate process-domain transitions are untouched.
+- **`sel_write_access`** (`/sys/fs/selinux/access`) → `EINVAL` for hidden-context queries, but
+  **uid-gated (≥ 10000)**. Required: this interface is *shared* with Vector's own libselinux
+  checks, which run from its root daemon (uid < 10000) and must pass through — an unconditional
+  mask broke Vector mid-dev. The detector probes from an app (uid 10xxx) and is still masked; the
+  uid split isn't detectable (a detection app has no root view of the access query to compare).
+
+**Result vs Duck:** `xposed_data`/`xposed_file` → `verdict=INVALID` (fully hidden), LSPosed
+dropped DANGER → WARNING, Vector still works. **Not** cleared: 3 stock-context DirtySepolicy rules
+with no hidden name (`system_server execmem`, the `adb_data_file` edges) → that's planned 1.4.
+
+---
+
+## [1.2] — 2026-11-27
 
 **Theme: a consistent kernel-name decoy for all processes, and a renamable, multi-manager
 driver.** Binaries in `prebuilt/` (boot confirmed on-device, clang-14).

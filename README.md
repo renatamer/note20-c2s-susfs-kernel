@@ -6,7 +6,7 @@ running **BenlyROM (One UI 8.5)**, focused on **working root hiding**:
 **KernelSU-Next (manual hooks) + working SUSFS v2.2.0 + kernel-level anti-detection
 (SELinux + selective uname + a renamable, multi-manager driver).**
 
-Current build: **Nasty Kernel 1.2** · built with **clang-14** · KSU driver version **33024**.
+Current build: **Nasty Kernel 1.3** · built with **clang-14** · KSU driver version **33024**.
 
 ## Why this exists
 It started as a fix for benly's `BenlyROMkernel_exynos990`, whose SUSFS was shipped
@@ -25,12 +25,15 @@ root-hiding kernel that defeats the SELinux signatures most KSU setups leak.
 | **Global uname spoof** · 1.2 | ✅ when a decoy is set, **all** processes see it (`uname` + `/proc/version` + `os.version` agree) → no "version spoofing" tell. A uid-gated/selective spoof leaks the real name via `os.version` and is detectable |
 | **`/proc/version` leak** · 1.2 | ✅ **closed** — it read `utsname()` directly and leaked the real kernel name; now mirrors the global `uname` spoof |
 | **Multi-signature manager** · 1.2 | ✅ slot 1 = stock KSU-Next key + slot 2 = your own key → run a **renamed** manager (erases the `com.rifsxd.ksunext` fingerprint) with **zero brick risk** |
+| **SELinux probe masking** · 1.3 | ✅ framework SELinux types (`xposed_data`/`xposed_file`, `magisk`, `lsposed`, …) read **INVALID** through the selinuxfs context + access + attr interfaces → defeats the DirtySepolicy / context-validity oracle. The access interface is **uid-gated** so Vector / root still work |
 
-Against **Duck Detector**, the kernel's entire KSU-attributable SELinux footprint is cleared
-(`ksu_file`/`ksu` contexts INVALID, no seqno split) and the kernel name no longer leaks to apps.
-Remaining detector dangers are **not** kernel-fixable: the **keybox/attestation** (TEE), the
-**boot hash** (Bootloader), and any **Xposed framework** you run (e.g. Vector leaks
-`xposed_data`/`xposed_file` + LSPosed signals — userspace).
+Against **Duck Detector**, the kernel clears its entire KSU-attributable SELinux footprint
+(`ksu_file`/`ksu` INVALID, no seqno split), **hides a running Xposed framework's SELinux
+footprint** (`xposed_data`/`xposed_file` → `verdict=INVALID`, LSPosed demoted DANGER→WARNING while
+Vector keeps working), and stops the kernel name leaking to apps. Remaining detector dangers are
+**not** kernel-fixable here: the **keybox / attestation** (TEE — keybox manufacturer/source), and
+the residual **stock-context DirtySepolicy rules** (`system_server execmem`, `adb_data_file` edges
+— no hidden name to mask; see planned 1.4).
 
 ## ⚠️ Anti-detection note (read this)
 The SELinux type name is a **randomized label**, not `ksu_file`. The **published patch uses a
@@ -49,19 +52,19 @@ and fall back to the stock manager on slot 1.
 ## Contents
 | Path | What |
 |------|------|
-| `prebuilt/NastyKernel-1.2-c2s.zip` | Recovery-flashable (TWRP/OrangeFox); writes `boot` + `dtbo`. **Boot confirmed on-device.** |
+| `prebuilt/NastyKernel-1.3-c2s.zip` | Recovery-flashable (TWRP/OrangeFox); writes `boot` + `dtbo`. **Boot confirmed on-device.** |
 | `prebuilt/boot.img`, `dtbo.img`, `SHA256SUMS` | Raw images + checksums |
-| `prebuilt/archive/1.1/` | Previous release (1.1) kept intact as its own recoverable build |
-| `susfs-patches/01-kernel-side.patch` · `02-ksu-hardening.patch` | 1.0/1.1: susfs reconciliation + SELinux rename + seqno + version pin |
-| `susfs-patches/03-nasty-1.2-kernel-side.patch` | 1.2: selective uname spoof + `/proc/version` leak fix + 1.2 banner |
-| `susfs-patches/04-nasty-1.2-ksu.patch` | 1.2: multi-signature manager whitelist (slot-2 cert size/hash placeholdered) |
+| `prebuilt/archive/1.1/`, `prebuilt/archive/1.2/` | Previous releases kept intact as their own recoverable builds |
+| `susfs-patches/01-kernel-side.patch` · `02-ksu-hardening.patch` | 1.0/1.1: susfs reconciliation + SELinux `ksu_file` rename + seqno + version pin |
+| `susfs-patches/03-nasty-1.2-kernel-side.patch` · `04-nasty-1.2-ksu.patch` | 1.2: global uname spoof + `/proc/version` fix; multi-signature manager (slot-2 placeholdered) |
+| `susfs-patches/05-nasty-1.3-selinux-mask.patch` | 1.3: SELinux probe masking (context + uid-gated access + attr) |
 | `configs/` | defconfig + `c2s`/`ksu` fragments |
 | `CHANGELOG.md` · `REPRODUCE.md` | release history · full rebuild recipe |
 
 ## Flash
 1. **Back up your current `boot.img` + `dtbo`** first (TWRP: tick Boot + DTBO).
 2. Must be on **BenlyROM One UI 8.5 (c2s)**.
-3. TWRP/OrangeFox → Install → `NastyKernel-1.2-c2s.zip` → reboot.
+3. TWRP/OrangeFox → Install → `NastyKernel-1.3-c2s.zip` → reboot.
 4. Manager: the kernel trusts the **official KernelSU-Next** key (slot 1) — the official
    KSU-Next Manager (`~v3.1.x`, driver 33024) works out of the box. Slot 2 trusts **your own**
    key so you can run a renamed manager (see `REPRODUCE.md`).
