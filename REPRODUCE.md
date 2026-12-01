@@ -49,14 +49,17 @@ sed -i "s/REPLACE_WITH_YOUR_MANAGER_CERT_SIZE/$SIZE/; s/REPLACE_WITH_YOUR_MANAGE
 ( cd KernelSU-Next && git apply ../susfs-patches/04-nasty-1.2-ksu.patch )
 # KEEP my-manager.jks PRIVATE — any APK signed with it is granted manager/root by the kernel.
 
-# --- Nasty 1.3 ---  (kernel-side; defeats the DirtySepolicy / context-validity oracle)
-git apply susfs-patches/05-nasty-1.3-selinux-mask.patch
-# Adds fs/susfs.c:susfs_is_hidden_selinux_ctx() and masks it in selinuxfs.c (sel_write_context,
-# sel_write_access) + hooks.c (selinux_setprocattr). sel_write_access is uid-gated (>=10000) so a
-# running Xposed framework (Vector) keeps working — an unconditional access mask breaks it.
+# --- Nasty 1.3–1.4 ---  (kernel-side; defeats the DirtySepolicy / context-validity oracle)
+git apply susfs-patches/05-nasty-selinux-mask.patch
+# fs/susfs.c:susfs_is_hidden_selinux_ctx() (matcher = "xposed" only — masking already-absent
+# types adds a query-timing tell) masked in selinuxfs.c (sel_write_context, sel_write_access) +
+# hooks.c (selinux_setprocattr). sel_write_access is uid-gated (>=10000) so a running Xposed
+# framework (Vector) keeps working. sel_write_access also masks the detector's stock-context
+# query answers (*->adb_data_file, dex2oat->dex2oat_exec, system_server execmem) to denied —
+# query-only; real enforcement via the kernel AVC is untouched, so KSU's allowlist/umount work.
 
 # Patch 03 set the banner to 1.2; bump it to the release you are building (patch 05 does not):
-sed -i 's/CONFIG_LOCALVERSION="-NastyKernel-[0-9.]*"/CONFIG_LOCALVERSION="-NastyKernel-1.3"/' \
+sed -i 's/CONFIG_LOCALVERSION="-NastyKernel-[0-9.]*"/CONFIG_LOCALVERSION="-NastyKernel-1.4"/' \
   arch/arm64/configs/exynos9830_defconfig
 ```
 
@@ -72,7 +75,7 @@ Host tools: `flex cpio lz4`.
 make LLVM=1 LLVM_IAS=1 ARCH=arm64 O=out -j"$(nproc)" exynos9830_defconfig c2s.config ksu.config
 make LLVM=1 LLVM_IAS=1 ARCH=arm64 O=out -j"$(nproc)"
 ```
-Verify: `strings out/arch/arm64/boot/Image | grep "Linux version"` → `NastyKernel-1.3`,
+Verify: `strings out/arch/arm64/boot/Image | grep "Linux version"` → `NastyKernel-1.4`,
 your random label present while `ksu_file` is absent, and both manager cert hashes present
 (`strings Image | grep -c <slot1-hash>` and your slot-2 hash each return 1).
 

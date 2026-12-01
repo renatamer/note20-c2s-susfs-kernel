@@ -10,18 +10,40 @@ never different. So an older build is only ever a reduced-capability downgrade, 
 
 ## [Unreleased] — Planned
 
-- **1.4 — surgical stock-context rule masking** (riskier): clear the 3 remaining DirtySepolicy
-  stock-context edges (`system_server execmem`, `zygote→adb_data_file`, `kernel→adb_data_file`)
-  in the access query. No hidden type name to match, so it would mask specific permission bits —
-  touching stock answers; low-confidence signals. Experimental; promote only if it clears the
-  card without breaking Vector.
 - **1.5 — SukiSU-Ultra driver swap** (tentative): parallel reflashable kernel replacing the
   KSU-Next driver. Different driver/UAPI; SukiSU's susfs 2.4.0 has no 4.19 drop-in, so it likely
-  costs the susfs 2.2.0 hiding base. Re-evaluate after 1.4.
+  costs the susfs 2.2.0 hiding base. Re-evaluate later.
 
 ---
 
-## [1.3] — 2026-11-30  *(current shipped release)*
+## [1.4] — 2026-12-01  *(current shipped release)*
+
+**Theme: neutralise the residual DirtySepolicy stock-context probes + remove the mask's own
+timing tell.** Builds on 1.3; boot + root confirmed on-device, Vector still works.
+1.3 archived under `prebuilt/archive/1.3/`.
+
+After 1.3 the SELinux card was held by (a) 3 stock-context allow-rules with no hidden type name,
+(b) a "found Xposed" edge, and (c) a query-timing tell. All three are addressed here; the only
+SELinux driver left is `policyload` (the policy-reload epoch), inherent to any kernel root
+solution and not hideable without faking the status page.
+
+- **Stock-context query masking** (`sel_write_access`, uid-gated ≥ 10000): after the AV is
+  computed, the detector's *query* answer is masked to denied for `*→adb_data_file` (KSU's
+  allowlist-save + module-umount rules — load-bearing, so only the query is faked; real
+  enforcement via the kernel AVC is untouched, KSU keeps working), `dex2oat→dex2oat_exec` (the
+  "found Xposed" edge), and `system_server→system_server execmem`.
+- **Matcher trimmed to `xposed` only** (`susfs_is_hidden_selinux_ctx`). `ksu_file` is renamed and
+  magisk/lsposed/etc. are absent, so masking them was redundant *and* added a measurable timing
+  tell (our early `EINVAL` is faster than a real invalid parse) that the `ksu_types` probe caught.
+  Leaving them to fail naturally dropped that asymmetry from ~98% to ~55% (noise).
+
+**Result vs Duck:** all DirtySepolicy "found" signatures gone (Xposed/KernelSU/ZygiskNext), the 3
+stock edges read denied, timing tell gone. Residual: `policyload` epoch only (the floor).
+Bootloader/TEE remain attestation/keybox (userspace), independent of the kernel.
+
+---
+
+## [1.3] — 2026-11-30
 
 **Theme: kernel-level SELinux probe masking — hide framework SELinux types from the
 DirtySepolicy / context-validity oracle.** Binaries in `prebuilt/` (boot confirmed on-device,

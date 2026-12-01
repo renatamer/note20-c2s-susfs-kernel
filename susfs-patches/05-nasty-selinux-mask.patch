@@ -1,5 +1,5 @@
 diff --git a/fs/susfs.c b/fs/susfs.c
-index 9744bc8b0..a037160b9 100644
+index 9744bc8b0..cc857a68a 100644
 --- a/fs/susfs.c
 +++ b/fs/susfs.c
 @@ -1,5 +1,6 @@
@@ -9,7 +9,7 @@ index 9744bc8b0..a037160b9 100644
  #include <linux/fs.h>
  #include <linux/slab.h>
  #include <linux/seq_file.h>
-@@ -1164,6 +1165,41 @@ void susfs_set_avc_log_spoofing(void __user **user_info) {
+@@ -1164,6 +1165,45 @@ void susfs_set_avc_log_spoofing(void __user **user_info) {
  	SUSFS_LOGI("CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING -> ret: %d\n", info.err);
  }
  
@@ -33,9 +33,13 @@ index 9744bc8b0..a037160b9 100644
 + */
 +bool susfs_is_hidden_selinux_ctx(const char *buf, size_t len) {
 +	static const char * const pats[] = {
-+		"magisk", "kitsune", "apatch", "kernelsu", "ksu",
-+		"lsposed", "xposed", "riru", "adbroot",
-+		"supersu", "supolicy", "zygisk", ":su:", NULL,
++		/* Nasty 1.4.1: mask ONLY types that actually exist in live policy.
++		 * ksu_file is renamed (1.1) and magisk/lsposed/riru/etc. are absent, so
++		 * they are already naturally INVALID — masking them only added a query-
++		 * timing tell (our early EINVAL is faster than a real invalid parse),
++		 * which the "ksu_types timing" probe measures, for zero benefit. Only
++		 * xposed_data/xposed_file (injected by Vector) really exist and need it. */
++		"xposed", NULL,
 +	};
 +	int i;
 +
@@ -76,7 +80,7 @@ index c6be5f5cd..5dc4a9d5c 100644
  	if (size && str[0] && str[0] != '\n') {
  		if (str[size-1] == '\n') {
 diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
-index 776e764ad..97a280486 100644
+index 776e764ad..b8279f706 100644
 --- a/security/selinux/selinuxfs.c
 +++ b/security/selinux/selinuxfs.c
 @@ -30,6 +30,7 @@
@@ -127,3 +131,33 @@ index 776e764ad..97a280486 100644
  	length = avc_has_perm(&selinux_state,
  			      current_sid(), SECINITSID_SECURITY,
  			      SECCLASS_SECURITY, SECURITY__COMPUTE_AV, NULL);
+@@ -868,6 +895,29 @@ static ssize_t sel_write_access(struct file *file, char *buf, size_t size)
+ 
+ 	security_compute_av_user(state, ssid, tsid, tclass, &avd);
+ 
++#ifdef CONFIG_KSU_SUSFS
++	/* Nasty 1.4: neutralise the residual DirtySepolicy stock-context probes for
++	 * third-party apps (uid >= 10000) by masking the QUERY answer only — real
++	 * enforcement goes through the kernel AVC, not this interface, so KSU's own
++	 * use of these rules is untouched. These edges are KSU-required allow rules
++	 * (kernel/zygote -> adb_data_file: allowlist save in /data/adb/ksu + module
++	 * umount) plus a non-KSU system_server execmem edge; none can be removed
++	 * without breaking function. uid-gated so root/system daemons see real AVs. */
++	if (__kuid_val(current_uid()) >= 10000) {
++		if (strstr(tcon, "adb_data_file"))
++			avd.allowed = 0;
++		else if (strstr(scon, "dex2oat") && strstr(tcon, "dex2oat_exec"))
++			/* clears the "found Xposed" dex2oat execute_no_trans signature.
++			 * Clear the whole AV (query-only; dex2oat's real execution uses the
++			 * internal AVC, not this interface) — the surgical flask bit did not
++			 * map to the computed perm for this query. */
++			avd.allowed = 0;
++		else if (strstr(scon, "system_server") &&
++			 strstr(tcon, "system_server"))
++			avd.allowed &= ~PROCESS__EXECMEM;
++	}
++#endif
++
+ 	length = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT,
+ 			  "%x %x %x %x %u %x",
+ 			  avd.allowed, 0xffffffff,
